@@ -67,7 +67,7 @@ final class ScriptedTestModel: LanguageModel, @unchecked Sendable {
             let sentence = "\(names) walked through the evening \(scene.isEmpty ? "" : "at \(scene) ")and talked about everything that had happened (test prose)."
             return Array(repeating: sentence, count: 30).joined(separator: " ")
         case .editing:
-            if r.prompt.contains("Reply with JSON") {
+            if r.prompt.range(of: "reply with JSON", options: .caseInsensitive) != nil {
                 return "{\"title\": \"Snow and Promises\", \"summary\": \"SUMMARY-MARKER: the friends met and made a promise.\", \"hook\": \"A letter waits.\"}"
             }
             return "Synopsis: the friends keep their promises (test)."

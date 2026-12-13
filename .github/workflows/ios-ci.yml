@@ -65,8 +65,9 @@ jobs:
       - name: Run llama.cpp inference tests
         run: |
           mkdir -p build/logs
-          # Metal is tried first (hosted Apple-silicon runners expose a virtual GPU); all cores for CPU work.
-          export MAGICBOOKS_THREADS="$(sysctl -n hw.ncpu)"
+          # The hosted runner's paravirtual Metal GPU works but measured slower than its CPU, so CI uses all CPU cores.
+          # (On an iPhone the app uses Metal.)
+          export MAGICBOOKS_CPU_ONLY=1 MAGICBOOKS_THREADS="$(sysctl -n hw.ncpu)"
           set -o pipefail
           MAGICBOOKS_TEST_GGUF="$PWD/$MODEL_FILE" swift test --package-path Packages/MagicBooksLlama 2>&1 | tee build/logs/llama-tests.log
       - name: Upload logs

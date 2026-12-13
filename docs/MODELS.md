@@ -46,3 +46,8 @@ thermal state, Low Power Mode) and a tokens-per-second benchmark.
 `ios-ci.yml` downloads Qwen2.5-1.5B-Instruct Q4_K_M (cached) and runs `MagicBooksLlamaTests` on a
 macOS runner with real llama.cpp inference: text generation, JSON grammar output, benchmark and a
 real "Chapter One" generation through the full DestinyEngine pipeline.
+
+Observed on GitHub's hosted macOS runner (3 vCPU, paravirtual GPU), Qwen2.5-1.5B Q4_K_M: about
+3 tokens/s on CPU and about 1 token/s on the virtual Metal device, so CI runs on CPU and a Quick-length
+Chapter One takes roughly 20 minutes there. An iPhone 16 Pro's real GPU is far faster; use the
+in-app benchmark for actual numbers on your device.

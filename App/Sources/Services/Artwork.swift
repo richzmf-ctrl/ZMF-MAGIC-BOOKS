@@ -33,93 +33,108 @@ struct BookCoverView: View {
             let w = geo.size.width, h = geo.size.height
             ZStack {
                 LinearGradient(colors: [p.leather, p.deep], startPoint: .topLeading, endPoint: .bottomTrailing)
-                Canvas { ctx, size in
-                    var rng = SeededRandom(seed: seed)
-                    // Leather grain.
-                    for _ in 0..<Int(size.width * size.height / 60) {
-                        let x = rng.unit() * size.width, y = rng.unit() * size.height
-                        ctx.fill(Path(CGRect(x: x, y: y, width: 1, height: 1)), with: .color(.black.opacity(0.12 * rng.unit())))
-                    }
-                    // Stars.
-                    for _ in 0..<40 {
-                        let x = rng.unit() * size.width, y = rng.unit() * size.height * 0.55
-                        let r = 0.6 + rng.unit() * 1.6
-                        ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: r, height: r)), with: .color(Color(hex: "FBE7A1").opacity(0.4 + 0.5 * rng.unit())))
-                    }
-                    // Gold double frame.
-                    let inset = size.width * 0.06
-                    let frame = CGRect(x: inset, y: inset, width: size.width - inset * 2, height: size.height - inset * 2)
-                    ctx.stroke(Path(roundedRect: frame, cornerRadius: 4), with: .color(p.foil), lineWidth: 2)
-                    ctx.stroke(Path(roundedRect: frame.insetBy(dx: 5, dy: 5), cornerRadius: 3), with: .color(p.foil.opacity(0.7)), lineWidth: 0.8)
-                    // Floral corner flourishes.
-                    for (cx, cy, sx, sy) in [(frame.minX, frame.minY, 1.0, 1.0), (frame.maxX, frame.minY, -1.0, 1.0), (frame.minX, frame.maxY, 1.0, -1.0), (frame.maxX, frame.maxY, -1.0, -1.0)] {
-                        var path = Path()
-                        let s = size.width * 0.14
-                        path.move(to: CGPoint(x: cx, y: cy + sy * s))
-                        path.addCurve(to: CGPoint(x: cx + sx * s, y: cy), control1: CGPoint(x: cx + sx * s * 0.2, y: cy + sy * s * 0.2), control2: CGPoint(x: cx + sx * s * 0.5, y: cy + sy * s * 0.6))
-                        for k in 0..<3 {
-                            let t = CGFloat(k + 1) / 4
-                            let petal = CGRect(x: cx + sx * s * t * 0.8 - 3, y: cy + sy * s * (1 - t) * 0.8 - 3, width: 6, height: 6)
-                            path.addEllipse(in: petal)
-                        }
-                        ctx.stroke(path, with: .color(p.foil), lineWidth: 1.2)
-                    }
-                    // Central celestial medallion.
-                    let c = CGPoint(x: size.width / 2, y: size.height * 0.6)
-                    let R = size.width * 0.2
-                    ctx.stroke(Path(ellipseIn: CGRect(x: c.x - R, y: c.y - R, width: R * 2, height: R * 2)), with: .color(p.foil), lineWidth: 1.5)
-                    ctx.stroke(Path(ellipseIn: CGRect(x: c.x - R * 0.82, y: c.y - R * 0.82, width: R * 1.64, height: R * 1.64)), with: .color(p.foil.opacity(0.6)), lineWidth: 0.7)
-                    for i in 0..<12 {
-                        let a = Double(i) / 12 * 2 * .pi
-                        var ray = Path()
-                        ray.move(to: CGPoint(x: c.x + cos(a) * R, y: c.y + sin(a) * R))
-                        ray.addLine(to: CGPoint(x: c.x + cos(a) * R * 1.18, y: c.y + sin(a) * R * 1.18))
-                        ctx.stroke(ray, with: .color(p.foil), lineWidth: 1)
-                    }
-                }
-                VStack(spacing: h * 0.02) {
-                    Spacer().frame(height: h * 0.13)
-                    Text(title)
-                        .font(.system(size: w * 0.105, weight: .bold, design: .serif))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(LinearGradient(colors: [Theme.goldLight, p.foil, Color(red: 0.6, green: 0.45, blue: 0.15)], startPoint: .top, endPoint: .bottom))
-                        .shadow(color: .black.opacity(0.6), radius: 0.5, x: 0.8, y: 1.2)
-                        .shadow(color: .white.opacity(0.15), radius: 0, x: -0.5, y: -0.5)
-                        .minimumScaleFactor(0.5)
-                        .padding(.horizontal, w * 0.12)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: w * 0.045, weight: .regular, design: .serif).italic())
-                            .foregroundStyle(p.foil.opacity(0.9))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, w * 0.14)
-                            .lineLimit(2)
-                    }
-                    Spacer()
-                    Text(zodiac?.glyph ?? "☾")
-                        .font(.system(size: w * 0.16))
-                        .foregroundStyle(p.foil)
-                        .offset(y: -h * 0.04)
-                    Spacer()
-                    Text(author.uppercased())
-                        .font(.system(size: w * 0.038, weight: .semibold, design: .serif))
-                        .tracking(2)
-                        .foregroundStyle(p.foil)
-                        .padding(.bottom, h * 0.09)
-                        .padding(.horizontal, w * 0.1)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                }
-                // Spine shading for an embossed hardcover feel.
-                HStack(spacing: 0) {
-                    LinearGradient(colors: [.black.opacity(0.45), .white.opacity(0.08), .clear], startPoint: .leading, endPoint: .trailing).frame(width: w * 0.08)
-                    Spacer()
-                }
+                Canvas { ctx, size in Self.drawOrnaments(ctx: &ctx, size: size, seed: seed, foil: p.foil) }
+                lettering(w: w, h: h, p: p)
+                spine(w: w)
             }
             .clipShape(RoundedRectangle(cornerRadius: w * 0.03))
             .shadow(color: .black.opacity(0.5), radius: 6, x: 3, y: 5)
         }
         .aspectRatio(2 / 3, contentMode: .fit)
+    }
+
+    private func spine(w: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.black.opacity(0.45), .white.opacity(0.08), .clear], startPoint: .leading, endPoint: .trailing).frame(width: w * 0.08)
+            Spacer()
+        }
+    }
+
+    private var titleGradient: LinearGradient {
+        LinearGradient(colors: [Theme.goldLight, palette.foil, Color(red: 0.6, green: 0.45, blue: 0.15)], startPoint: .top, endPoint: .bottom)
+    }
+
+    @ViewBuilder
+    private func lettering(w: CGFloat, h: CGFloat, p: Palette) -> some View {
+        VStack(spacing: h * 0.02) {
+            Spacer().frame(height: h * 0.13)
+            Text(title)
+                .font(.system(size: w * 0.105, weight: .bold, design: .serif))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(titleGradient)
+                .shadow(color: .black.opacity(0.6), radius: 0.5, x: 0.8, y: 1.2)
+                .shadow(color: .white.opacity(0.15), radius: 0, x: -0.5, y: -0.5)
+                .minimumScaleFactor(0.5)
+                .padding(.horizontal, w * 0.12)
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: w * 0.045, weight: .regular, design: .serif).italic())
+                    .foregroundStyle(p.foil.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, w * 0.14)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Text(zodiac?.glyph ?? "☾")
+                .font(.system(size: w * 0.16))
+                .foregroundStyle(p.foil)
+                .offset(y: -h * 0.04)
+            Spacer()
+            Text(author.uppercased())
+                .font(.system(size: w * 0.038, weight: .semibold, design: .serif))
+                .tracking(2)
+                .foregroundStyle(p.foil)
+                .padding(.bottom, h * 0.09)
+                .padding(.horizontal, w * 0.1)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+        }
+    }
+
+    private static func drawOrnaments(ctx: inout GraphicsContext, size: CGSize, seed: UInt64, foil: Color) {
+        var rng = SeededRandom(seed: seed)
+        // Leather grain.
+        for _ in 0..<Int(size.width * size.height / 60) {
+            let x = rng.unit() * size.width, y = rng.unit() * size.height
+            ctx.fill(Path(CGRect(x: x, y: y, width: 1, height: 1)), with: .color(.black.opacity(0.12 * rng.unit())))
+        }
+        // Stars.
+        for _ in 0..<40 {
+            let x = rng.unit() * size.width, y = rng.unit() * size.height * 0.55
+            let r = 0.6 + rng.unit() * 1.6
+            ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: r, height: r)), with: .color(Color(hex: "FBE7A1").opacity(0.4 + 0.5 * rng.unit())))
+        }
+        // Gold double frame.
+        let inset = size.width * 0.06
+        let frame = CGRect(x: inset, y: inset, width: size.width - inset * 2, height: size.height - inset * 2)
+        ctx.stroke(Path(roundedRect: frame, cornerRadius: 4), with: .color(foil), lineWidth: 2)
+        ctx.stroke(Path(roundedRect: frame.insetBy(dx: 5, dy: 5), cornerRadius: 3), with: .color(foil.opacity(0.7)), lineWidth: 0.8)
+        // Floral corner flourishes.
+        let corners: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [(frame.minX, frame.minY, 1, 1), (frame.maxX, frame.minY, -1, 1), (frame.minX, frame.maxY, 1, -1), (frame.maxX, frame.maxY, -1, -1)]
+        for (cx, cy, sx, sy) in corners {
+            var path = Path()
+            let s = size.width * 0.14
+            path.move(to: CGPoint(x: cx, y: cy + sy * s))
+            path.addCurve(to: CGPoint(x: cx + sx * s, y: cy), control1: CGPoint(x: cx + sx * s * 0.2, y: cy + sy * s * 0.2), control2: CGPoint(x: cx + sx * s * 0.5, y: cy + sy * s * 0.6))
+            for k in 0..<3 {
+                let t = CGFloat(k + 1) / 4
+                let petal = CGRect(x: cx + sx * s * t * 0.8 - 3, y: cy + sy * s * (1 - t) * 0.8 - 3, width: 6, height: 6)
+                path.addEllipse(in: petal)
+            }
+            ctx.stroke(path, with: .color(foil), lineWidth: 1.2)
+        }
+        // Central celestial medallion.
+        let c = CGPoint(x: size.width / 2, y: size.height * 0.6)
+        let R = size.width * 0.2
+        ctx.stroke(Path(ellipseIn: CGRect(x: c.x - R, y: c.y - R, width: R * 2, height: R * 2)), with: .color(foil), lineWidth: 1.5)
+        ctx.stroke(Path(ellipseIn: CGRect(x: c.x - R * 0.82, y: c.y - R * 0.82, width: R * 1.64, height: R * 1.64)), with: .color(foil.opacity(0.6)), lineWidth: 0.7)
+        for i in 0..<12 {
+            let a = CGFloat(i) / 12 * 2 * .pi
+            var ray = Path()
+            ray.move(to: CGPoint(x: c.x + cos(a) * R, y: c.y + sin(a) * R))
+            ray.addLine(to: CGPoint(x: c.x + cos(a) * R * 1.18, y: c.y + sin(a) * R * 1.18))
+            ctx.stroke(ray, with: .color(foil), lineWidth: 1)
+        }
     }
 
     @MainActor

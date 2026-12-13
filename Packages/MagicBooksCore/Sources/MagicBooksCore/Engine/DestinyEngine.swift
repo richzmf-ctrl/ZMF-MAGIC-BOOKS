@@ -325,6 +325,10 @@ public actor DestinyEngine {
             let text = try await ask(agent, attempt == 0 ? prompt : prompt + "\nIMPORTANT: reply with one valid JSON object and nothing else.",
                                      maxTokens: maxTokens, temperature: attempt == 0 ? 0.7 : 0.3, json: true, jobID: jobID)
             if let v = JSONExtraction.decode(T.self, from: text) { return v }
+            if let id = jobID {
+                let snippet = String(text.prefix(240)).replacingOccurrences(of: "\n", with: " ")
+                setJob(id) { j in j.log.append("\(self.clock.now().iso8601) note: \(agent.rawValue) reply \(attempt + 1) was not usable JSON: \(snippet)") }
+            }
         }
         return nil
     }
@@ -462,7 +466,7 @@ public actor DestinyEngine {
                                             Prompts.outline(person: person, day: day, chapterNumber: chapterNumber, genres: genres, themes: themes,
                                                             storySoFar: col.storySoFar, previous: lastChapter?.summary ?? "", cast: cast, forecasts: factual,
                                                             shared: shared, arcs: arcDirectives, retrospective: retrospective, wantFiction: wantFiction),
-                                            maxTokens: 450, jobID: jobID)
+                                            maxTokens: 700, jobID: jobID)
             guard let outline, !outline.beats.isEmpty else { throw EngineError.structuredOutputFailed(.chapterOutline) }
             outlineBeats = Array(outline.beats.prefix(6))
             fiction = Array((outline.fictionalScenarios ?? []).filter { !$0.text.isEmpty }.prefix(wantFiction))

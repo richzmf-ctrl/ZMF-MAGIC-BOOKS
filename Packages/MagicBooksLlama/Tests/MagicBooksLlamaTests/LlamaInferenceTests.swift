@@ -9,7 +9,10 @@ final class LlamaInferenceTests: XCTestCase {
     var options: LlamaEngine.LoadOptions {
         var o = LlamaEngine.LoadOptions()
         // Hosted CI VMs may not expose a Metal GPU.
-        if ProcessInfo.processInfo.environment["MAGICBOOKS_CPU_ONLY"] == "1" { o.gpuLayers = 0 }
+        let env = ProcessInfo.processInfo.environment
+        if env["MAGICBOOKS_CPU_ONLY"] == "1" { o.gpuLayers = 0 }
+        if let t = env["MAGICBOOKS_THREADS"].flatMap(Int32.init), t > 0 { o.threads = t }
+        print("LLAMA OPTIONS gpuLayers:", o.gpuLayers, "threads:", o.threads)
         return o
     }
 

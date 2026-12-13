@@ -164,6 +164,19 @@ final class EngineUnitTests: XCTestCase {
         XCTAssertNil(JSONExtraction.decode(R.self, from: "no json here"))
     }
 
+    func testTruncatedAndLooseOutlineReplies() {
+        // Cut off by the token limit mid-string: the complete leading beats survive.
+        let cut = #"{"beats": ["Avery wakes early", "A letter arrives", "The café at noon", "A walk in the sno"#
+        let o = JSONExtraction.decode(OutlineReply.self, from: cut)
+        XCTAssertEqual(o?.beats, ["Avery wakes early", "A letter arrives", "The café at noon"])
+        // Beats as objects, scenarios as bare strings.
+        let loose = #"{"beats": [{"beat": "One"}, {"description": "Two"}], "fictionalScenarios": ["A stranger smiles"], "alternativeOutcomes": ["Rain"]}"#
+        let l = JSONExtraction.decode(OutlineReply.self, from: loose)
+        XCTAssertEqual(l?.beats, ["One", "Two"])
+        XCTAssertEqual(l?.fictionalScenarios?.first?.text, "A stranger smiles")
+        XCTAssertEqual(l?.alternativeOutcomes, ["Rain"])
+    }
+
     func testLaplaceNeedsEnoughData() {
         XCTAssertNil(ForecastEngine.laplace(successes: 3, trials: 4))
         XCTAssertEqual(ForecastEngine.laplace(successes: 8, trials: 10)!, 0.75, accuracy: 1e-9)

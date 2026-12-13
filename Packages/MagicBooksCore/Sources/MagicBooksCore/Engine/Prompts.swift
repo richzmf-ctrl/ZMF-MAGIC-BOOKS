@@ -6,7 +6,54 @@ struct OutlineReply: Decodable {
     var beats: [String]
     var fictionalScenarios: [FictionalScenario]?
     var alternativeOutcomes: [String]?
-    struct FictionalScenario: Decodable { var text: String; var category: String? }
+    struct FictionalScenario: Decodable {
+        var text: String; var category: String?
+        init(text: String, category: String?) { self.text = text; self.category = category }
+        init(from decoder: Decoder) throws {
+            // Small models sometimes answer with a bare string instead of an object.
+            if let s = try? decoder.singleValueContainer().decode(String.self) { text = s; category = nil; return }
+            let c = try decoder.container(keyedBy: LooseKey.self)
+            text = LooseKey.firstString(in: c, preferring: ["text", "event", "scenario", "description"]) ?? ""
+            category = LooseKey.firstString(in: c, preferring: ["category", "type"])
+        }
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: LooseKey.self)
+        beats = LooseKey.strings(in: c, keys: ["beats", "outline", "plan", "scenes"])
+        fictionalScenarios = (try? c.decode([FictionalScenario].self, forKey: LooseKey("fictionalScenarios")))?.filter { !$0.text.isEmpty }
+        alternativeOutcomes = LooseKey.strings(in: c, keys: ["alternativeOutcomes", "alternatives"])
+    }
+}
+
+/// Tolerant keys for replies from small local models: accepts strings or objects with one text field.
+struct LooseKey: CodingKey {
+    var stringValue: String; var intValue: Int? { nil }
+    init(_ s: String) { stringValue = s }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+
+    private struct AnyText: Decodable {
+        var value: String?
+        init(from decoder: Decoder) throws {
+            if let s = try? decoder.singleValueContainer().decode(String.self) { value = s; return }
+            let c = try decoder.container(keyedBy: LooseKey.self)
+            value = LooseKey.firstString(in: c, preferring: ["text", "beat", "description", "event", "summary", "title"])
+        }
+    }
+    static func firstString(in c: KeyedDecodingContainer<LooseKey>, preferring: [String]) -> String? {
+        for k in preferring { if let s = try? c.decode(String.self, forKey: LooseKey(k)), !s.isEmpty { return s } }
+        for k in c.allKeys { if let s = try? c.decode(String.self, forKey: k), !s.isEmpty { return s } }
+        return nil
+    }
+    static func strings(in c: KeyedDecodingContainer<LooseKey>, keys: [String]) -> [String] {
+        for k in keys {
+            if let arr = try? c.decode([AnyText].self, forKey: LooseKey(k)) {
+                let v = arr.compactMap { $0.value?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if !v.isEmpty { return v }
+            }
+        }
+        return []
+    }
 }
 
 struct PhrasedForecasts: Decodable {
@@ -73,7 +120,9 @@ enum Prompts {
         \(forecasts.filter { $0.layer == .evidenceForecast }.map { "- \($0.baseText)" }.joined(separator: "\n").ifEmpty("- none recorded"))
         \(shared.map { "Shared scene everyone must agree on: \($0.title) at \($0.location). \($0.premise) Outcome: \($0.outcome)" } ?? "")
         Story arcs to advance gently: \(arcs.joined(separator: "; ").ifEmpty("none"))
-        Reply with JSON: {"beats": [4 to 6 short beat strings], "fictionalScenarios": [\(wantFiction) objects like {"text": "an imagined event for today", "category": "Romance|Friendship|Family|Career|Everyday adventures|..."}], "alternativeOutcomes": [2 short alternative outcomes for the day's key moment]}
+        Reply with one JSON object and nothing else. Keep every string under 25 words. Exact shape:
+        {"beats": ["beat one", "beat two", "beat three", "beat four"], "fictionalScenarios": [{"text": "an imagined event for today", "category": "Friendship"}], "alternativeOutcomes": ["another way the key moment could go", "a second alternative"]}
+        Use 4 to 6 beats and \(wantFiction) fictional scenario(s); category is one of Romance, Friendship, Family, Career, Everyday adventures, Travel, Health, Creativity.
         """
     }
 

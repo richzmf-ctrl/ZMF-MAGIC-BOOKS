@@ -12,7 +12,7 @@ public enum JSONExtraction {
     }
 
     public static func decode<T: Decodable>(_ type: T.Type, from text: String) -> T? {
-        let candidates = [firstJSONObject(in: text), firstJSONArray(in: text), text].compactMap { $0 }
+        let candidates = [firstJSONObject(in: text), firstJSONArray(in: text), completeTruncated(text), text].compactMap { $0 }
         let decoder = JSONDecoder()
         for c in candidates {
             if let data = c.data(using: .utf8), let v = try? decoder.decode(T.self, from: data) { return v }
@@ -28,6 +28,44 @@ public enum JSONExtraction {
             .replacingOccurrences(of: "\u{201D}", with: "\"")
         out = out.replacingOccurrences(of: ",\\s*([}\\]])", with: "$1", options: .regularExpression)
         return out
+    }
+
+    /// A reply cut off by the token limit: close the open string and brackets so the
+    /// complete leading part can still be decoded (later fields are simply missing).
+    public static func completeTruncated(_ text: String) -> String? {
+        guard let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }) else { return nil }
+        var stack: [Character] = []
+        var inString = false, escape = false
+        var out = ""
+        var lastSafe = ""   // output up to the last complete value boundary
+        for ch in text[start...] {
+            out.append(ch)
+            if inString {
+                if escape { escape = false } else if ch == "\\" { escape = true } else if ch == "\"" { inString = false }
+                continue
+            }
+            switch ch {
+            case "\"": inString = true
+            case "{", "[": stack.append(ch == "{" ? "}" : "]")
+            case "}", "]":
+                if !stack.isEmpty { stack.removeLast() }
+                if stack.isEmpty { return out }
+            case ",": lastSafe = String(out.dropLast())
+            default: break
+            }
+        }
+        guard !stack.isEmpty else { return nil }
+        // Prefer dropping a half-written trailing element; fall back to closing the string.
+        var candidate = lastSafe.isEmpty ? (inString ? out + "\"" : out) : lastSafe
+        var depth: [Character] = []
+        var s2 = false, e2 = false
+        for ch in candidate {
+            if s2 { if e2 { e2 = false } else if ch == "\\" { e2 = true } else if ch == "\"" { s2 = false }; continue }
+            if ch == "\"" { s2 = true } else if ch == "{" { depth.append("}") } else if ch == "[" { depth.append("]") } else if ch == "}" || ch == "]" { if !depth.isEmpty { depth.removeLast() } }
+        }
+        if s2 { candidate += "\"" }
+        candidate += String(depth.reversed())
+        return candidate
     }
 
     private static func extractBalanced(_ text: String, open: Character, close: Character) -> String? {

@@ -1,0 +1,110 @@
+name: iOS CI
+
+# Runs only when app, package or workflow sources change (macOS minutes are billed at 10x on private repos).
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['App/**', 'Packages/**', 'project.yml', 'scripts/**', '.github/workflows/ios-ci.yml']
+  pull_request:
+    paths: ['App/**', 'Packages/**', 'project.yml', 'scripts/**', '.github/workflows/**']
+  workflow_dispatch:
+    inputs:
+      run_real_model:
+        description: Run the genuine GGUF inference tests
+        type: boolean
+        default: true
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests:
+    name: Core engine tests (swift test)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: ./scripts/select-xcode.sh
+      - name: Run MagicBooksCore tests
+        run: |
+          mkdir -p build/logs
+          set -o pipefail
+          swift test --package-path Packages/MagicBooksCore 2>&1 | tee build/logs/core-tests.log
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-test-logs
+          path: build/logs
+          retention-days: 14
+
+  real-model-inference:
+    name: Genuine on-device-model inference (llama.cpp + GGUF)
+    if: github.event_name != 'workflow_dispatch' || inputs.run_real_model
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MODEL_URL: https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf
+      MODEL_FILE: models/qwen2.5-1.5b-instruct-q4_k_m.gguf
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: ./scripts/select-xcode.sh
+      - name: Cache model
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: gguf-qwen2.5-1.5b-instruct-q4_k_m-v1
+      - name: Download Apache-2.0 test model
+        run: |
+          mkdir -p models
+          if [ ! -s "$MODEL_FILE" ]; then curl -L --fail --retry 3 -o "$MODEL_FILE" "$MODEL_URL"; fi
+          shasum -a 256 "$MODEL_FILE" | tee models/sha256.txt
+      - name: Run llama.cpp inference tests
+        env:
+          MAGICBOOKS_CPU_ONLY: "1"
+        run: |
+          mkdir -p build/logs
+          set -o pipefail
+          MAGICBOOKS_TEST_GGUF="$PWD/$MODEL_FILE" swift test --package-path Packages/MagicBooksLlama 2>&1 | tee build/logs/llama-tests.log
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-inference-logs
+          path: |
+            build/logs
+            models/sha256.txt
+          retention-days: 14
+
+  app-build:
+    name: Build iOS app (generic device, unsigned)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: ./scripts/select-xcode.sh
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project & resolve packages
+        run: |
+          xcodegen generate
+          xcodebuild -resolvePackageDependencies -project ZMFMagicBooks.xcodeproj -scheme ZMFMagicBooks
+      - name: Build
+        run: |
+          mkdir -p build/logs
+          set -o pipefail
+          xcodebuild -project ZMFMagicBooks.xcodeproj -scheme ZMFMagicBooks -configuration Debug \
+            -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build/logs/app-build.log | grep -E 'error:|BUILD (SUCCEEDED|FAILED)' || true
+          grep -q 'BUILD SUCCEEDED' build/logs/app-build.log
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-build-logs
+          path: build/logs
+          retention-days: 14

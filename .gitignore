@@ -1,0 +1,23 @@
+# Generated
+*.xcodeproj/
+DerivedData/
+build/
+.build/
+.swiftpm/
+Packages/*/.build/
+Packages/*/.swiftpm/
+*.ipa
+*.xcarchive
+# Models are never committed
+*.gguf
+models/
+# Signing material and secrets
+*.p12
+*.mobileprovision
+*.cer
+*.pem
+*.key
+.env
+ExportOptions.plist
+# OS
+.DS_Store

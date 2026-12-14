@@ -197,6 +197,63 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(s.jobs.allSatisfy { $0.state == .waitingForModel })
     }
 
+    /// The book keeps writing when a small model cannot produce JSON: plain-line outline, default titles, fiction labelled.
+    func testChapterStillWrittenWhenStructuredOutputFails() async throws {
+        let engine = DestinyEngine(store: InMemoryStore(), clock: Fixtures.clock("2026-12-13"))
+        let col = await engine.register(Fixtures.person("Morgan Plainline", born: "1993-08-08"))
+        let model = ScriptedTestModel()
+        model.brokenStructuredOutput = true
+        await engine.setModel(model)
+        await engine.mutate { $0.settings.vaultBufferDays = 2 }
+        _ = await engine.planVault()
+        let ran = await engine.runQueue(maxJobs: 1)
+        XCTAssertEqual(ran, 1)
+        let s = await engine.state
+        let ch = try XCTUnwrap(s.chapter(collectionID: col.id, date: DayStamp("2026-12-15")!))
+        XCTAssertTrue(ch.title.hasPrefix("Chapter"), "Falls back to a plain chapter title")
+        XCTAssertTrue((1...5).contains(ch.predictionIDs.count))
+        XCTAssertGreaterThan(ch.wordCount, 100)
+        let writing = model.prompts.filter { $0.0 == .novelWriting }.map(\.1)
+        XCTAssertTrue(writing.first?.contains("A letter with a wax seal arrives") ?? false, "Plain-line beats reach the writer")
+        XCTAssertTrue(writing.first?.contains("Once upon a time") ?? false, "Storybook style opens chapter one with a fairy-tale opening")
+        XCTAssertTrue(writing.first?.contains("the Kingdom of") ?? false)
+    }
+
+    func testBusyModelPausesWithoutFailingAndRefusalRetriesGently() async throws {
+        let engine = DestinyEngine(store: InMemoryStore(), clock: Fixtures.clock("2026-12-13"))
+        let col = await engine.register(Fixtures.person("Quinn Patience", born: "1988-02-02"))
+        let model = ScriptedTestModel()
+        model.busyOnce = true
+        model.refuseFirstProse = true
+        await engine.setModel(model)
+        await engine.mutate { $0.settings.vaultBufferDays = 2 }
+        _ = await engine.planVault()
+        _ = await engine.runQueue(maxJobs: 1)
+        var s = await engine.state
+        let job = try XCTUnwrap(s.jobs.first { $0.storyDate == DayStamp("2026-12-15")! })
+        XCTAssertEqual(job.state, .interrupted, "Busy is temporary, not a failure")
+        XCTAssertEqual(job.attempts, 0)
+        _ = await engine.runQueue(maxJobs: 1)
+        s = await engine.state
+        XCTAssertNotNil(s.chapter(collectionID: col.id, date: DayStamp("2026-12-15")!), "Refused prose is retried with a gentler prompt")
+        XCTAssertTrue(s.jobs.first { $0.storyDate == DayStamp("2026-12-15")! }!.log.contains { $0.contains("gentler") })
+    }
+
+    func testOldSettingsStillDecodeAndBeginToday() async throws {
+        let old = #"{"vaultBufferDays": 3, "chapterLength": "Quick (300–500 words)", "readerTheme": "no-such-theme"}"#
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(old.utf8))
+        XCTAssertEqual(decoded.vaultBufferDays, 3)
+        XCTAssertEqual(decoded.chapterLength, .quick)
+        XCTAssertEqual(decoded.storyStyle, .storybook)
+        XCTAssertEqual(decoded.readerTheme, AppSettings().readerTheme)
+
+        let engine = DestinyEngine(store: InMemoryStore(), clock: Fixtures.clock("2026-12-01"))
+        let col = await engine.register(Fixtures.person("Rowan Early", born: "1995-03-03"))
+        await engine.beginToday(collectionID: col.id)
+        let start = await engine.state.collection(col.id)?.startDate
+        XCTAssertEqual(start, DayStamp("2026-12-01"))
+    }
+
     func testConsentAndAgeGateRomance() async {
         let clock = Fixtures.clock("2026-12-13")
         let engine = DestinyEngine(store: InMemoryStore(), clock: clock)

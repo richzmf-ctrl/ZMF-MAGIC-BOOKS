@@ -6,6 +6,8 @@ import MagicBooksCore
 struct SettingsView: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var audio: AudiobookPlayer
+    @State private var testing = false
+    @State private var testResult: String?
 
     func bind<T>(_ kp: WritableKeyPath<AppSettings, T>) -> Binding<T> {
         Binding(get: { app.settings[keyPath: kp] }, set: { v in app.update { $0.settings[keyPath: kp] = v } })
@@ -16,6 +18,15 @@ struct SettingsView: View {
             Form {
                 Section("Local AI") {
                     NavigationLink { ModelManagerView() } label: { Label("Model Manager", systemImage: "cpu") }
+                    Button { testing = true; testResult = nil; Task { testResult = await app.testStoryteller(); testing = false } } label: {
+                        Label(testing ? "The storyteller is writing…" : "Test the storyteller", systemImage: "wand.and.stars")
+                    }
+                    .disabled(testing)
+                    if let r = testResult { Text(r).font(.caption).textSelection(.enabled) }
+                }
+                Section("Story style") {
+                    Picker("Voice", selection: bind(\.storyStyle)) { ForEach(StoryStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
+                    Text("Living storybook retells each day as an original fairy tale, with your people as its heroes. It applies to chapters written from now on; earlier chapters are never rewritten.").font(.caption2)
                 }
                 Section("Automation") {
                     DatePicker("Default story start", selection: Binding(get: { app.settings.defaultStoryStart.startDate(in: .current) },

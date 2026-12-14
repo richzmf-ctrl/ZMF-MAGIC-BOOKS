@@ -11,6 +11,7 @@ struct LibraryView: View {
     @EnvironmentObject var app: AppModel
     @State private var reader: ReaderTarget?
     @State private var showVault = false
+    @State private var showStorybook = false
     @State private var notice: String?
 
     var body: some View {
@@ -19,6 +20,7 @@ struct LibraryView: View {
                 CelestialBackdrop(enabled: app.settings.celestialEffects)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        StorybookEntryCard { showStorybook = true }
                         quickActions
                         if app.state.collections.isEmpty {
                             Card { Text("No collections yet. Register a person in People to begin their series.").font(Theme.serif(15)) }
@@ -36,6 +38,7 @@ struct LibraryView: View {
             .navigationDestination(for: UUID.self) { BookDetailView(collectionID: $0) }
             .fullScreenCover(item: $reader) { t in ReaderView(collectionID: t.collectionID, startChapterID: t.chapterID) }
             .sheet(isPresented: $showVault) { FutureVaultView() }
+            .fullScreenCover(isPresented: $showStorybook) { StorybookView() }
             .onChange(of: app.openChapterID) { _, id in
                 if let id, let c = app.state.chapter(id) { reader = ReaderTarget(collectionID: c.collectionID, chapterID: c.id); app.openChapterID = nil }
             }

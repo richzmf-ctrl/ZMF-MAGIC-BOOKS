@@ -17,6 +17,11 @@ final class AppModel: ObservableObject {
     @Published var banner: String?
     @Published var openChapterID: UUID?
     @Published private(set) var loaded = false
+    /// The chapter job the storybook is currently writing, and what it is doing.
+    @Published private(set) var liveJobID: UUID?
+    @Published private(set) var liveStage: String = ""
+    /// Set when the storybook finishes a chapter while it is open.
+    @Published private(set) var lastPublishedChapterID: UUID?
 
     private var runTask: Task<Void, Never>?
 
@@ -47,6 +52,13 @@ final class AppModel: ObservableObject {
             guard let s = self?.state else { return nil }
             return s.chapters(in: c.collectionID).first { $0.storyDate > c.storyDate }
         }
+        models.onInstalled = { id in
+            Task { @MainActor in
+                let shared = AppModel.shared
+                // A freshly installed model becomes the storyteller when none is working yet.
+                if !(await shared.engine.hasModel) { await shared.activateModel(id) }
+            }
+        }
         let recovered = await engine.recoverInterruptedJobs()
         if recovered > 0 { banner = "Recovered \(recovered) interrupted chapter(s); they will resume automatically." }
         await loadPreferredModel()
@@ -55,11 +67,69 @@ final class AppModel: ObservableObject {
 
     /// Picks the saved model, else Apple Intelligence when available. Never silently substitutes non-AI text.
     func loadPreferredModel() async {
-        let id = state.settings.activeModelID ?? (AppleIntelligence.isAvailable ? ModelSpec.appleID : models.installed.first?.id)
-        guard let id else { await engine.setModel(nil); return }
-        let m = await models.activate(id: id)
-        await engine.setModel(m)
-        if m != nil && state.settings.activeModelID != id { await engine.mutate { $0.settings.activeModelID = id } }
+        // Saved choice first, then Apple Intelligence, then any downloaded model — the first that actually loads wins.
+        var candidates: [String] = []
+        if let saved = state.settings.activeModelID { candidates.append(saved) }
+        if AppleIntelligence.isAvailable { candidates.append(ModelSpec.appleID) }
+        candidates += models.installed.map(\.id)
+        var seen = Set<String>()
+        for id in candidates where seen.insert(id).inserted {
+            if let m = await models.activate(id: id) {
+                await engine.setModel(m)
+                if state.settings.activeModelID != id { await engine.mutate { $0.settings.activeModelID = id } }
+                return
+            }
+        }
+        await engine.setModel(nil)
+    }
+
+    var hasStoryteller: Bool { models.activeEngine != nil }
+
+    /// What stands between the user and a written chapter, in plain words (nil when the book can write).
+    var blocker: String? {
+        if state.people.isEmpty { return "Add someone in People — every person gets their own book." }
+        if !state.people.contains(where: { $0.consent.consentConfirmed }) {
+            return "Each book stays sealed until consent is confirmed in that person's profile (People › edit › Consent)."
+        }
+        if !hasStoryteller {
+            return AppleIntelligence.isAvailable ? "Tap Wake the Storyteller to use Apple Intelligence."
+                : "The book needs a storyteller: turn on Apple Intelligence (Settings › Apple Intelligence & Siri) or download a free model below."
+        }
+        return nil
+    }
+
+    /// One-tap fix for a missing storyteller: Apple Intelligence if available, else the recommended free model.
+    func wakeStoryteller() {
+        Task {
+            if AppleIntelligence.isAvailable { await activateModel(ModelSpec.appleID); return }
+            if let installed = models.installed.first { await activateModel(installed.id); return }
+            if let spec = ModelSpec.catalog.first(where: { $0.id == ModelSpec.recommendedDownloadID }) {
+                models.download(spec, maxStorageGB: settings.maxModelStorageGB)
+                banner = "Downloading \(spec.name) (\(String(format: "%.1f", spec.approxSizeGB)) GB). Keep the app open; the book starts writing as soon as it is ready."
+            }
+        }
+    }
+
+    /// Lets a series begin today instead of its configured start date (only before its first chapter).
+    func beginToday(_ collectionID: UUID) {
+        Task {
+            await engine.beginToday(collectionID: collectionID)
+            await cycle()
+        }
+    }
+
+    /// Writes a few sentences with the active model and reports exactly what happened.
+    func testStoryteller() async -> String {
+        guard let m = models.activeEngine else { return blocker ?? "No storyteller is loaded." }
+        let req = GenerationRequest(agent: .novelWriting, system: StoryStyle.storybook.writerPrompt,
+                                    prompt: "Write three sentences that begin a fairy tale about a lantern-maker named Wren. Output only the story.", maxTokens: 160)
+        let started = Date()
+        do {
+            let text = try await m.generate(req) { _ in }
+            return "✓ \(m.displayName) wrote \(TextTools.wordCount(text)) words in \(Int(Date().timeIntervalSince(started)))s:\n\n\(text)"
+        } catch {
+            return "✗ \(m.displayName) failed: \(error.localizedDescription)"
+        }
     }
 
     func activateModel(_ id: String) async {
@@ -74,6 +144,7 @@ final class AppModel: ObservableObject {
 
     /// Plans the Future Vault and writes ahead while the app is open.
     func cycle(maxJobs: Int = .max) async {
+        await engine.retryFailedJobs(olderThan: 30 * 60)
         await engine.planVault()
         scheduleReminders()
         guard runTask == nil else { return }
@@ -89,7 +160,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func generateAllUpcoming() { Task { await cycle() } }
+    func generateAllUpcoming() {
+        Task {
+            if !hasStoryteller { await loadPreferredModel() }
+            await engine.retryFailedJobs()
+            await cycle()
+        }
+    }
 
     func cancelGeneration() {
         Task { await engine.requestCancel() }
@@ -112,14 +189,20 @@ final class AppModel: ObservableObject {
     private func handle(_ e: EngineEvent) {
         switch e {
         case .tokens(let id, let t):
+            liveJobID = id
             var s = (liveText[id] ?? "") + t
-            if s.count > 1200 { s = String(s.suffix(1000)) }
+            if s.count > 9000 { s = String(s.suffix(8000)) }
             liveText[id] = s
+        case .sectionStarted(let id, let index, _):
+            liveJobID = id
+            if index == 0 { liveText[id] = "" } else if let s = liveText[id], !s.hasSuffix("\n\n") { liveText[id] = s + "\n\n" }
+        case .jobChanged(let id, let st, let note):
+            if st.isActive { liveJobID = id; liveStage = Self.storybookStage(st) } else if st == .completed || st == .failed { liveStage = note }
         case .chapterPublished(let id, _, _, _):
             liveText = [:]
+            lastPublishedChapterID = id
             Haptics.success()
             NotificationService.shared.handle(e)
-            _ = id
         case .jobFailed(_, let err):
             banner = "A chapter could not be finished: \(err). It will be retried."
         default:
@@ -128,6 +211,19 @@ final class AppModel: ObservableObject {
     }
 
     /// Local reminder at each job's target time (12:00 AM local, day before) in case iOS never grants background time.
+    static func storybookStage(_ s: JobState) -> String {
+        switch s {
+        case .researching: return "The book is remembering everything that came before…"
+        case .forecasting: return "The stars are being read and the day's possibilities gathered…"
+        case .planning: return "The story is choosing its path…"
+        case .writing: return "The quill is writing…"
+        case .editing: return "The ink is settling and a title is being chosen…"
+        case .validating: return "The pages are being checked for continuity…"
+        case .publishing: return "The chapter is being bound into the book…"
+        default: return s.rawValue
+        }
+    }
+
     private func scheduleReminders() {
         for j in state.jobs where !j.state.isTerminal && j.targetStart > Date() {
             guard let c = state.collection(j.collectionID), let p = state.person(c.protagonistPersonID) else { continue }

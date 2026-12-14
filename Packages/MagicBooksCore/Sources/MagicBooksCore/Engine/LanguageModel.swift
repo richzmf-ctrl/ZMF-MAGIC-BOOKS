@@ -19,8 +19,15 @@ public enum LanguageModelError: Error, LocalizedError, Sendable {
     case unavailable(String)
     case generationFailed(String)
     case cancelled
+    /// Temporary: the model is rate-limited, busy or its assets are not ready. Retry later; not counted as a failure.
+    case busy(String)
+    /// The model declined the request (e.g. a safety guardrail). A gentler prompt may succeed.
+    case refused(String)
+    public var isTransient: Bool { if case .busy = self { return true }; return false }
     public var errorDescription: String? {
         switch self {
+        case .busy(let s): return "The storyteller is busy right now (\(s)). It will try again shortly."
+        case .refused(let s): return "The storyteller declined this passage (\(s))."
         case .notLoaded: return "No local language model is loaded."
         case .unavailable(let s): return "Model unavailable: \(s)"
         case .generationFailed(let s): return "Generation failed: \(s)"
@@ -114,9 +121,7 @@ public enum DestinyAgent: String, CaseIterable, Codable, Sendable {
         case .sharedUniverse:
             return base + " You plan one fictional shared scene attended by several characters so every book can tell it consistently. Reply with JSON only."
         case .novelWriting, .dialogue:
-            return "You are a gifted novelist writing an original, elegant modern ensemble romance saga with warmth, wit, cinematic detail and natural dialogue. You continue an ongoing daily novel; respect everything that already happened. Write only story prose in the past tense, third person. Never copy existing novels. Never present imagined events as facts about real people."
-        case .editing:
-            return base + " You are a careful book editor. Reply with JSON only."
+            return StoryStyle.novel.writerPrompt
         case .alternativeFuture:
             return "You are a novelist exploring an alternative timeline of an ongoing daily novel. Write only story prose. It is clearly fiction."
         case .horoscopeInterpretation:
@@ -125,4 +130,5 @@ public enum DestinyAgent: String, CaseIterable, Codable, Sendable {
             return base
         }
     }
+
 }

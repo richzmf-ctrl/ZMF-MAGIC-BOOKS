@@ -24,6 +24,12 @@ struct ProductionView: View {
                         if app.isGenerating { Button("Stop") { app.cancelGeneration() }.tint(.red) }
                     }
                     Button { showVault = true } label: { Label("Future Vault", systemImage: "lock.rectangle.stack") }
+                    if let b = app.blocker {
+                        Label(b, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+                        if !app.hasStoryteller && !app.state.people.isEmpty {
+                            Button { app.wakeStoryteller() } label: { Label("Wake the Storyteller", systemImage: "wand.and.stars") }
+                        }
+                    }
                 }
                 if !app.liveText.isEmpty {
                     Section("Live manuscript") {
@@ -90,6 +96,12 @@ struct JobRow: View {
             Text("Target start \(job.targetStart.formatted(date: .abbreviated, time: .shortened)) · attempts \(job.attempts)").font(.caption2).foregroundStyle(.secondary)
             if let e = job.lastError { Text(e).font(.caption2).foregroundStyle(.orange) }
             if let last = job.log.last { Text(last).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2) }
+            if job.log.count > 1 {
+                DisclosureGroup("Full log (\(job.log.count))") {
+                    Text(job.log.suffix(40).joined(separator: "\n")).font(.caption2.monospaced()).textSelection(.enabled)
+                }
+                .font(.caption2)
+            }
             if job.state == .failed { Button("Retry") { Task { await app.engine.retry(jobID: job.id); app.generateAllUpcoming() } }.font(.caption) }
         }
     }

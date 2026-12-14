@@ -100,14 +100,24 @@ struct VolumeReply: Decodable {
 }
 
 enum Prompts {
+    /// Storybook framing shared by the outline and the prose.
+    struct StorybookContext: Sendable {
+        var realm: String
+        var heroTitle: String
+        var block: String {
+            "Storybook: this series is set in \(realm), an original fairy-tale realm. Its hero is known there as \(heroTitle). Real people keep their first names; everyday events become gentle quests."
+        }
+    }
+
     static func castBlock(_ cast: [CharacterRecord]) -> String {
         cast.prefix(7).map { "- " + $0.bibleEntry }.joined(separator: "\n")
     }
 
     static func outline(person: Person, day: DayStamp, chapterNumber: Int, genres: (Genre, Genre), themes: [String], storySoFar: String,
                         previous: String, cast: [CharacterRecord], forecasts: [ForecastCandidate], shared: SharedEvent?, arcs: [String],
-                        retrospective: Bool, wantFiction: Int) -> String {
+                        retrospective: Bool, wantFiction: Int, storybook: StorybookContext? = nil) -> String {
         """
+        \(storybook?.block ?? "")
         Plan chapter \(chapterNumber) of \(person.firstName)'s daily novel. Story date: \(day.weekdayName), \(day.longFormatted).
         Genre: \(genres.0.rawValue), with notes of \(genres.1.rawValue).
         \(retrospective ? "This date has already passed: treat everything as fiction / reconstruction." : "")
@@ -156,9 +166,10 @@ enum Prompts {
 
     static func section(person: Person, day: DayStamp, chapterNumber: Int, sectionIndex: Int, sectionCount: Int, words: Int, genres: (Genre, Genre),
                         storySoFar: String, previous: String, cast: [CharacterRecord], beats: [String], weave: [String], shared: SharedEvent?,
-                        themes: [String], soFarInChapter: String, romanceAllowed: Bool) -> String {
+                        themes: [String], soFarInChapter: String, romanceAllowed: Bool, storybook: StorybookContext? = nil) -> String {
         let isLast = sectionIndex == sectionCount - 1
         return """
+        \(storybook.map { $0.block + " " + Storybook.openingDirection(chapterNumber: chapterNumber, sectionIndex: sectionIndex) } ?? "")
         Novel: the daily saga of \(person.fullName). Chapter \(chapterNumber), \(day.weekdayName) \(day.longFormatted). Part \(sectionIndex + 1) of \(sectionCount).
         Genre: \(genres.0.rawValue) with \(genres.1.rawValue).
         Story so far: \(storySoFar.ifEmpty("The saga begins today."))
@@ -172,6 +183,51 @@ enum Prompts {
         Beats for this part: \(beats.joined(separator: " → "))
         \(romanceAllowed ? "Romance should build slowly and respectfully." : "Do not write romance for \(person.firstName); focus on friendship, family, ambition and adventure.")
         Write about \(words) words of polished prose with dialogue. \(isLast ? "End with a quiet cliffhanger that invites tomorrow's chapter." : "Stop at a natural scene break.") Output only the prose.
+        """
+    }
+
+    /// Outline as plain lines, for models that cannot hold a JSON shape.
+    static func plainOutline(person: Person, day: DayStamp, chapterNumber: Int, genres: (Genre, Genre), storySoFar: String,
+                             cast: [CharacterRecord], forecasts: [ForecastCandidate], shared: SharedEvent?) -> String {
+        """
+        Plan chapter \(chapterNumber) of \(person.firstName)'s story for \(day.weekdayName), \(day.longFormatted). Genre: \(genres.0.rawValue).
+        Story so far: \(storySoFar.ifEmpty("This is the very beginning."))
+        Characters: \(cast.prefix(5).map(\.name).joined(separator: ", "))
+        \(forecasts.isEmpty ? "" : "Things that may happen today: " + forecasts.map(\.baseText).joined(separator: "; "))
+        \(shared.map { "A shared scene: \($0.title) at \($0.location)." } ?? "")
+        Write 5 short story beats, one per line, numbered 1 to 5. No other text.
+        """
+    }
+
+    /// Splits a numbered or bulleted list into clean lines.
+    static func parseLines(_ text: String) -> [String] {
+        text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { $0.replacingOccurrences(of: #"^(\d+[.)]|[-•*])\s*"#, with: "", options: .regularExpression) }
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"*")) }
+            .filter { $0.count > 8 && !$0.lowercased().hasPrefix("here ") && !$0.hasSuffix(":") }
+    }
+
+    /// Beats taken from the day's recorded anchors when the model gives no outline at all.
+    static func anchorBeats(person: Person, forecasts: [ForecastCandidate], shared: SharedEvent?, arcs: [String], themes: [String]) -> [String] {
+        var b = ["\(person.firstName) wakes to a new day"]
+        b += forecasts.prefix(2).map { "Perhaps: \($0.baseText)" }
+        if let ev = shared { b.append("\(ev.title) at \(ev.location)") }
+        if let a = arcs.first { b.append(a) }
+        if let t = themes.first { b.append("A quiet moment shaped by \(t)") }
+        b.append("Evening falls with a hint of tomorrow")
+        return b
+    }
+
+    /// A shorter, softer prompt used when a section request is declined or comes back empty.
+    static func gentleSection(person: Person, day: DayStamp, chapterNumber: Int, sectionIndex: Int, words: Int, beats: [String],
+                              soFarInChapter: String, storybook: StorybookContext?) -> String {
+        """
+        \(storybook.map { $0.block + " " + Storybook.openingDirection(chapterNumber: chapterNumber, sectionIndex: sectionIndex) } ?? "")
+        Write a warm, family-friendly passage of an original story about \(person.firstName) on \(day.weekdayName), \(day.longFormatted) (chapter \(chapterNumber)).
+        \(soFarInChapter.isEmpty ? "" : "Earlier in this chapter: \(soFarInChapter)")
+        Include these moments: \(beats.joined(separator: "; ")).
+        About \(words) words, with some dialogue. Output only the story.
         """
     }
 

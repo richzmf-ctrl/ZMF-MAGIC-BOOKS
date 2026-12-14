@@ -20,6 +20,11 @@ struct ModelSpec: Identifiable, Hashable, Sendable {
 
     static let appleID = "apple-foundation-model"
 
+    /// The free model offered by "Wake the Storyteller": the 3B Llama on 8 GB iPhones (e.g. iPhone 16 Pro), the 1.5B Qwen otherwise.
+    static var recommendedDownloadID: String {
+        ProcessInfo.processInfo.physicalMemory >= 7_000_000_000 ? "llama-3.2-3b-instruct-q4_k_m" : "qwen2.5-1.5b-instruct-q4_k_m"
+    }
+
     static let catalog: [ModelSpec] = [
         ModelSpec(id: appleID, name: "Apple Intelligence on-device model", parameters: "≈3B", quantization: "Apple-optimised",
                   approxSizeGB: 0, url: nil, license: "Apple system model (no download)", minDeviceRAMGB: 8, expectedSHA256: nil,
@@ -70,6 +75,8 @@ final class ModelManager: ObservableObject {
     @Published private(set) var memorySnapshot = MemorySnapshot.current()
 
     private var tasks: [String: Task<Void, Never>] = [:]
+    /// Called after a model is downloaded or imported and verified (the app switches to it if none is active).
+    var onInstalled: ((String) -> Void)?
     private(set) var activeEngine: LanguageModel?
 
     static var directory: URL {
@@ -149,6 +156,7 @@ final class ModelManager: ObservableObject {
                 try FileManager.default.moveItem(at: tmp, to: dest)
                 try await self?.register(file: dest, id: spec.id, name: spec.name, license: spec.license, expected: spec.expectedSHA256, imported: false)
                 NotificationService.shared.post(id: "model-\(spec.id)", title: "Model ready", body: "\(spec.name) finished downloading and was verified.")
+                await MainActor.run { self?.onInstalled?(spec.id) }
             } catch {
                 await MainActor.run { self?.lastError = "Download failed: \(error.localizedDescription)" }
             }
@@ -170,6 +178,7 @@ final class ModelManager: ObservableObject {
                 try FileManager.default.copyItem(at: url, to: dest)
                 try await register(file: dest, id: id, name: url.deletingPathExtension().lastPathComponent, license: "User-supplied (check the licence)", expected: nil, imported: true)
                 progress[id] = nil
+                onInstalled?(id)
             } catch {
                 lastError = "Import failed: \(error.localizedDescription)"
             }

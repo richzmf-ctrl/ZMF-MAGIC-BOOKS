@@ -14,11 +14,26 @@ final class ScriptedTestModel: LanguageModel, @unchecked Sendable {
     /// Throw a cancellation on the Nth novel-writing call (1-based), once.
     var failOnWritingCall: Int?
     private var writingCalls = 0
+    /// Simulates a small model that never produces usable JSON (every structured reply is prose).
+    var brokenStructuredOutput = false
+    /// Throws a temporary "busy" error on the first call.
+    var busyOnce = false
+    /// Declines the first prose request (like a safety guardrail) so the gentle retry is exercised.
+    var refuseFirstProse = false
 
     func generate(_ request: GenerationRequest, onToken: @escaping @Sendable (String) -> Void) async throws -> String {
         lock.lock()
         prompts.append((request.agent, request.prompt))
+        let busy = busyOnce; busyOnce = false
+        let refuse = refuseFirstProse && request.agent == .novelWriting
+        if refuse { refuseFirstProse = false }
         lock.unlock()
+        if busy { throw LanguageModelError.busy("rate limited (test)") }
+        if refuse { throw LanguageModelError.refused("guardrail (test)") }
+        if brokenStructuredOutput && request.expectsJSON { return "I'd love to help! Here is a lovely outline of the day full of wonder (test, not JSON)." }
+        if brokenStructuredOutput && request.agent == .chapterOutline {
+            return "1. Dawn breaks over the realm\n2. A letter with a wax seal arrives\n3. A walk to the old bridge\n4. Supper by the fire"
+        }
         let out = try reply(request)
         onToken(out)
         return out

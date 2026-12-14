@@ -84,6 +84,38 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var maxModelStorageGB: Double = 8
     public var genreWeights: [String: Double] = GenreEngine.defaultFamilyWeights.reduce(into: [:]) { $0[$1.key.rawValue] = $1.value }
     public var onboardingComplete: Bool = false
+    public var storyStyle: StoryStyle = .storybook
+    enum CodingKeys: String, CodingKey { case defaultStoryStart, vaultBufferDays, chapterLength, generationHour, hidePredictionsUntilStoryDate, askToVerifyYesterday, readerTheme, fontSize, lineSpacing, celestialEffects, hapticsEnabled, narratorVoiceIdentifier, speechRate, appLockEnabled, notificationsEnabled, activeModelID, lowPowerPause, pauseWhenThermalSerious, maxModelStorageGB, genreWeights, onboardingComplete, storyStyle }
+
+    /// Tolerant decoding: settings added in later versions (or unknown values) fall back to defaults
+    /// instead of making the whole library unreadable.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppSettings()
+        defaultStoryStart = (try? c.decodeIfPresent(DayStamp.self, forKey: .defaultStoryStart)) ?? d.defaultStoryStart
+        vaultBufferDays = (try? c.decodeIfPresent(Int.self, forKey: .vaultBufferDays)) ?? d.vaultBufferDays
+        chapterLength = (try? c.decodeIfPresent(ChapterLength.self, forKey: .chapterLength)) ?? d.chapterLength
+        generationHour = (try? c.decodeIfPresent(Int.self, forKey: .generationHour)) ?? d.generationHour
+        hidePredictionsUntilStoryDate = (try? c.decodeIfPresent(Bool.self, forKey: .hidePredictionsUntilStoryDate)) ?? d.hidePredictionsUntilStoryDate
+        askToVerifyYesterday = (try? c.decodeIfPresent(Bool.self, forKey: .askToVerifyYesterday)) ?? d.askToVerifyYesterday
+        readerTheme = (try? c.decodeIfPresent(ReaderTheme.self, forKey: .readerTheme)) ?? d.readerTheme
+        fontSize = (try? c.decodeIfPresent(Double.self, forKey: .fontSize)) ?? d.fontSize
+        lineSpacing = (try? c.decodeIfPresent(Double.self, forKey: .lineSpacing)) ?? d.lineSpacing
+        celestialEffects = (try? c.decodeIfPresent(Bool.self, forKey: .celestialEffects)) ?? d.celestialEffects
+        hapticsEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled)) ?? d.hapticsEnabled
+        narratorVoiceIdentifier = (try? c.decodeIfPresent(String.self, forKey: .narratorVoiceIdentifier)) ?? d.narratorVoiceIdentifier
+        speechRate = (try? c.decodeIfPresent(Double.self, forKey: .speechRate)) ?? d.speechRate
+        appLockEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .appLockEnabled)) ?? d.appLockEnabled
+        notificationsEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled)) ?? d.notificationsEnabled
+        activeModelID = (try? c.decodeIfPresent(String.self, forKey: .activeModelID)) ?? d.activeModelID
+        lowPowerPause = (try? c.decodeIfPresent(Bool.self, forKey: .lowPowerPause)) ?? d.lowPowerPause
+        pauseWhenThermalSerious = (try? c.decodeIfPresent(Bool.self, forKey: .pauseWhenThermalSerious)) ?? d.pauseWhenThermalSerious
+        maxModelStorageGB = (try? c.decodeIfPresent(Double.self, forKey: .maxModelStorageGB)) ?? d.maxModelStorageGB
+        genreWeights = (try? c.decodeIfPresent([String: Double].self, forKey: .genreWeights)) ?? d.genreWeights
+        onboardingComplete = (try? c.decodeIfPresent(Bool.self, forKey: .onboardingComplete)) ?? d.onboardingComplete
+        storyStyle = (try? c.decodeIfPresent(StoryStyle.self, forKey: .storyStyle)) ?? d.storyStyle
+    }
+
     public init() {}
 }
 

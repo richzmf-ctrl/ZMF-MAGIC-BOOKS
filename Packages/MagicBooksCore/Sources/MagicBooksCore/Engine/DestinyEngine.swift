@@ -7,6 +7,8 @@ public enum EngineEvent: Sendable {
     case upcomingNotGenerated(collectionID: UUID, personName: String, storyDate: DayStamp)
     case jobChanged(jobID: UUID, state: JobState, note: String)
     case tokens(jobID: UUID, text: String)
+    /// The storyteller starts a new part of a chapter (the live storybook turns to a fresh passage).
+    case sectionStarted(jobID: UUID, index: Int, count: Int)
     case verificationReady(count: Int)
     case jobFailed(jobID: UUID, error: String)
 }
@@ -276,6 +278,14 @@ public actor DestinyEngine {
                 done += 1
             } catch {
                 let cancelled = Self.isCancellation(error)
+                if Self.isTransient(error) {
+                    setJob(job.id) { j in
+                        j.state = .interrupted
+                        j.lastError = error.localizedDescription
+                        j.log.append("\(self.clock.now().iso8601) paused: \(error.localizedDescription)")
+                    }
+                    break
+                }
                 setJob(job.id) { j in
                     j.attempts += 1
                     j.lastError = error.localizedDescription
@@ -311,11 +321,14 @@ public actor DestinyEngine {
 
     // MARK: model helpers
 
-    private func ask(_ agent: DestinyAgent, _ prompt: String, maxTokens: Int, temperature: Double = 0.8, json: Bool = false, jobID: UUID? = nil) async throws -> String {
+    private func ask(_ agent: DestinyAgent, _ prompt: String, maxTokens: Int, temperature: Double = 0.8, json: Bool = false, jobID: UUID? = nil,
+                     system: String? = nil) async throws -> String {
         guard let m = model else { throw EngineError.noModel }
-        let req = GenerationRequest(agent: agent, system: agent.systemPrompt, prompt: prompt, maxTokens: maxTokens, temperature: temperature, expectsJSON: json)
+        let req = GenerationRequest(agent: agent, system: system ?? agent.systemPrompt, prompt: prompt, maxTokens: maxTokens, temperature: temperature, expectsJSON: json)
         let handler = onEvent
-        let out = try await m.generate(req) { tok in if let id = jobID { handler?(.tokens(jobID: id, text: tok)) } }
+        // Only story prose is streamed to the live storybook; planning JSON stays behind the scenes.
+        let streams = !json && [.novelWriting, .dialogue, .alternativeFuture].contains(agent)
+        let out = try await m.generate(req) { tok in if streams, let id = jobID { handler?(.tokens(jobID: id, text: tok)) } }
         try Task.checkCancellation()
         return TextTools.cleanModelOutput(out)
     }
@@ -331,6 +344,45 @@ public actor DestinyEngine {
             }
         }
         return nil
+    }
+
+    /// Runs an optional pipeline step. A failure is noted in the job log and the chapter carries on;
+    /// cancellation and temporary "busy" errors still propagate so the job can pause and resume.
+    private func soft<T>(_ what: String, jobID: UUID?, _ body: () async throws -> T?) async throws -> T? {
+        do { return try await body() } catch {
+            if Self.isCancellation(error) || Self.isTransient(error) { throw error }
+            if let id = jobID { setJob(id) { j in j.log.append("\(self.clock.now().iso8601) note: \(what) skipped — \(error.localizedDescription)") } }
+            return nil
+        }
+    }
+
+    static func isTransient(_ error: Error) -> Bool {
+        (error as? LanguageModelError)?.isTransient ?? false
+    }
+
+    /// Failed chapters get a fresh set of attempts (e.g. after the user installs a model or taps Generate).
+    @discardableResult
+    public func retryFailedJobs(olderThan seconds: TimeInterval = 0) -> Int {
+        var n = 0
+        let now = clock.now()
+        for i in state.jobs.indices where state.jobs[i].state == .failed && now.timeIntervalSince(state.jobs[i].updatedAt) >= seconds {
+            state.jobs[i].state = model == nil ? .waitingForModel : .scheduled
+            state.jobs[i].attempts = 0
+            state.jobs[i].log.append("\(now.iso8601) retrying with fresh attempts")
+            n += 1
+        }
+        if n > 0 { persist() }
+        return n
+    }
+
+    /// Lets a series begin today instead of its configured start date, as long as nothing has been written yet.
+    public func beginToday(collectionID: UUID) {
+        guard let i = state.collections.firstIndex(where: { $0.id == collectionID }),
+              let p = state.person(state.collections[i].protagonistPersonID),
+              state.chapters(in: collectionID).isEmpty else { return }
+        state.collections[i].startDate = today(for: p)
+        state.jobs.removeAll { $0.collectionID == collectionID && !$0.state.isActive }
+        persist()
     }
 
     // MARK: DestinySync — shared events are planned before any perspective is written
@@ -403,6 +455,10 @@ public actor DestinyEngine {
         let modelName = model?.displayName ?? "none"
         let chapterNumber = col.chapterNumber(for: day)
         var cp = job.checkpoint
+        let storybookContext: Prompts.StorybookContext? = state.settings.storyStyle == .storybook
+            ? Prompts.StorybookContext(realm: Storybook.realm(for: col.id),
+                                       heroTitle: "\(person.firstName) \(Storybook.epithet(for: ChartCalculator.natal(for: person).sunSign))")
+            : nil
 
         // 2–6: profile, previous chapters, relationships, confirmed history, sources.
         advance(jobID, to: .researching, "loading memory for \(person.fullName), \(day.iso)")
@@ -458,19 +514,37 @@ public actor DestinyEngine {
         var alternatives: [String] = []
         if cp.predictionIDs.isEmpty {
             var phrased: [String: String] = [:]
-            if !factual.isEmpty, let reply = try await askJSON(PhrasedForecasts.self, .forecasting, Prompts.phraseForecasts(person: person, day: day, items: factual), maxTokens: 300, jobID: jobID) {
+            if !factual.isEmpty, let reply = try await soft("forecast phrasing", jobID: jobID, {
+                try await askJSON(PhrasedForecasts.self, .forecasting, Prompts.phraseForecasts(person: person, day: day, items: factual), maxTokens: 300, jobID: jobID)
+            }) {
                 for it in reply.items where !it.text.isEmpty { phrased[it.key] = it.text }
             }
             let wantFiction = max(1, min(2, 5 - factual.count - astro.count))
-            let outline = try await askJSON(OutlineReply.self, .chapterOutline,
-                                            Prompts.outline(person: person, day: day, chapterNumber: chapterNumber, genres: genres, themes: themes,
-                                                            storySoFar: col.storySoFar, previous: lastChapter?.summary ?? "", cast: cast, forecasts: factual,
-                                                            shared: shared, arcs: arcDirectives, retrospective: retrospective, wantFiction: wantFiction),
-                                            maxTokens: 700, jobID: jobID)
-            guard let outline, !outline.beats.isEmpty else { throw EngineError.structuredOutputFailed(.chapterOutline) }
-            outlineBeats = Array(outline.beats.prefix(6))
-            fiction = Array((outline.fictionalScenarios ?? []).filter { !$0.text.isEmpty }.prefix(wantFiction))
-            alternatives = Array((outline.alternativeOutcomes ?? []).prefix(3))
+            let outlinePrompt = Prompts.outline(person: person, day: day, chapterNumber: chapterNumber, genres: genres, themes: themes,
+                                                storySoFar: col.storySoFar, previous: lastChapter?.summary ?? "", cast: cast, forecasts: factual,
+                                                shared: shared, arcs: arcDirectives, retrospective: retrospective, wantFiction: wantFiction,
+                                                storybook: storybookContext)
+            let outline = try await soft("structured outline", jobID: jobID) {
+                try await askJSON(OutlineReply.self, .chapterOutline, outlinePrompt, maxTokens: 700, jobID: jobID)
+            }
+            if let outline, !outline.beats.isEmpty {
+                outlineBeats = Array(outline.beats.prefix(6))
+                fiction = Array((outline.fictionalScenarios ?? []).filter { !$0.text.isEmpty }.prefix(wantFiction))
+                alternatives = Array((outline.alternativeOutcomes ?? []).prefix(3))
+            } else {
+                // Small models sometimes cannot hold a JSON shape: ask the same model for plain lines instead.
+                let plain = try await soft("plain outline", jobID: jobID) { () async throws -> String? in
+                    try await ask(.chapterOutline, Prompts.plainOutline(person: person, day: day, chapterNumber: chapterNumber, genres: genres,
+                                                                        storySoFar: col.storySoFar, cast: cast, forecasts: factual, shared: shared),
+                                  maxTokens: 260, temperature: 0.7, jobID: jobID)
+                }
+                outlineBeats = Prompts.parseLines(plain ?? "").prefix(6).map { $0 }
+                if outlineBeats.isEmpty {
+                    // Last resort: the day's recorded anchors become the beats. The prose is still written by the model.
+                    outlineBeats = Prompts.anchorBeats(person: person, forecasts: factual, shared: shared, arcs: arcDirectives, themes: themes)
+                    setJob(jobID) { j in j.log.append("\(self.clock.now().iso8601) note: outline built from the day's anchors") }
+                }
+            }
 
             // Register 1–5 predictions and timestamp them now (19). Never backdated.
             var preds: [Prediction] = []
@@ -485,6 +559,13 @@ public actor DestinyEngine {
             for f in fiction where preds.count < 5 {
                 preds.append(Prediction(personID: person.id, createdAt: now, expectedDate: day, category: PredictionCategory(rawValue: f.category ?? "") ?? PredictionCategory.infer(from: f.text),
                                         text: f.text, layer: .unwritten, method: .narrativeInvention, evidence: [], assumptions: ["Invented for the novel."],
+                                        uncertainty: "Fictional scenario.", alternatives: alternatives, verificationCriteria: "Not evaluated (fiction).",
+                                        isRetrospective: retrospective, isTestData: testMode || person.isSynthetic, modelName: modelName))
+            }
+            if preds.isEmpty, let beat = outlineBeats.first {
+                // Every chapter carries at least one labelled scenario; with no evidence it is openly fiction.
+                preds.append(Prediction(personID: person.id, createdAt: now, expectedDate: day, category: PredictionCategory.infer(from: beat),
+                                        text: beat, layer: .unwritten, method: .narrativeInvention, evidence: [], assumptions: ["Invented for the novel."],
                                         uncertainty: "Fictional scenario.", alternatives: alternatives, verificationCriteria: "Not evaluated (fiction).",
                                         isRetrospective: retrospective, isTestData: testMode || person.isSynthetic, modelName: modelName))
             }
@@ -511,15 +592,31 @@ public actor DestinyEngine {
         let sections = length.sectionCount
         let beatsPer = max(1, Int((Double(outlineBeats.count) / Double(sections)).rounded(.up)))
         let weave = predictions.map { "[\($0.layer.shortName)] \($0.text)" }
+        let writer = state.settings.storyStyle.writerPrompt
         while cp.writtenSections.count < sections {
             let i = cp.writtenSections.count
             let beats = Array(outlineBeats.dropFirst(i * beatsPer).prefix(beatsPer))
+            let sectionBeats = beats.isEmpty ? Array(outlineBeats.suffix(1)) : beats
             let prompt = Prompts.section(person: person, day: day, chapterNumber: chapterNumber, sectionIndex: i, sectionCount: sections,
                                          words: length.wordsPerSection, genres: genres, storySoFar: col.storySoFar, previous: lastChapter?.summary ?? "",
-                                         cast: cast, beats: beats.isEmpty ? Array(outlineBeats.suffix(1)) : beats, weave: weave, shared: shared, themes: themes,
-                                         soFarInChapter: cp.runningSummary, romanceAllowed: romanceOK)
-            let text = try await ask(.novelWriting, prompt, maxTokens: Int(Double(length.wordsPerSection) * 1.6) + 64, temperature: 0.85, jobID: jobID)
-            guard TextTools.wordCount(text) > 20 else { throw LanguageModelError.generationFailed("section \(i + 1) was empty") }
+                                         cast: cast, beats: sectionBeats, weave: weave, shared: shared, themes: themes,
+                                         soFarInChapter: cp.runningSummary, romanceAllowed: romanceOK, storybook: storybookContext)
+            let budget = Int(Double(length.wordsPerSection) * 1.6) + 64
+            emit(.sectionStarted(jobID: jobID, index: i, count: sections))
+            var text = ""
+            do {
+                text = try await ask(.novelWriting, prompt, maxTokens: budget, temperature: 0.85, jobID: jobID, system: writer)
+            } catch {
+                if Self.isCancellation(error) || Self.isTransient(error) { throw error }
+                setJob(jobID) { j in j.log.append("\(self.clock.now().iso8601) note: part \(i + 1) retried with a gentler, shorter prompt — \(error.localizedDescription)") }
+            }
+            if TextTools.wordCount(text) <= 20 {
+                emit(.sectionStarted(jobID: jobID, index: i, count: sections))
+                let gentle = Prompts.gentleSection(person: person, day: day, chapterNumber: chapterNumber, sectionIndex: i, words: length.wordsPerSection,
+                                                   beats: sectionBeats, soFarInChapter: cp.runningSummary, storybook: storybookContext)
+                text = try await ask(.novelWriting, gentle, maxTokens: budget, temperature: 0.8, jobID: jobID, system: writer)
+            }
+            guard TextTools.wordCount(text) > 20 else { throw LanguageModelError.generationFailed("part \(i + 1) came back empty") }
             cp.writtenSections.append(text)
             cp.runningSummary = TextTools.truncate(cp.writtenSections.joined(separator: " ").components(separatedBy: "\n").last ?? "", maxWords: 60)
             setJob(jobID) { $0.checkpoint = cp; $0.log.append("\(self.clock.now().iso8601) section \(i + 1)/\(sections) written") }
@@ -528,7 +625,9 @@ public actor DestinyEngine {
 
         // 17: editing & continuity.
         advance(jobID, to: .editing, "\(TextTools.wordCount(narrative)) words")
-        let editor = try await askJSON(EditorReply.self, .editing, Prompts.editor(chapterNumber: chapterNumber, narrative: narrative), maxTokens: 260, jobID: jobID)
+        let editor = try await soft("chapter title and summary", jobID: jobID) {
+            try await askJSON(EditorReply.self, .editing, Prompts.editor(chapterNumber: chapterNumber, narrative: narrative), maxTokens: 260, jobID: jobID)
+        }
         var notes: [String] = []
         for c in cast where !narrative.contains(c.name.split(separator: " ").first.map(String.init) ?? c.name) {
             notes.append("\(c.name) is listed in the cast but not named in the prose.")
@@ -580,7 +679,10 @@ public actor DestinyEngine {
         }
 
         // Long-term memory.
-        let synopsis = try await ask(.editing, Prompts.condense(storySoFar: col.storySoFar, newSummary: chapter.summary), maxTokens: 200, temperature: 0.3, jobID: jobID)
+        let condensed = try await soft("story-so-far update", jobID: jobID) { () async throws -> String? in
+            try await ask(.editing, Prompts.condense(storySoFar: col.storySoFar, newSummary: chapter.summary), maxTokens: 200, temperature: 0.3, jobID: jobID)
+        }
+        let synopsis = (condensed?.isEmpty == false) ? condensed! : [col.storySoFar, chapter.summary].filter { !$0.isEmpty }.joined(separator: " ")
         if let i = state.collections.firstIndex(where: { $0.id == col.id }) { state.collections[i].storySoFar = TextTools.truncate(synopsis, maxWords: 140) }
 
         // Volume completion.
@@ -613,9 +715,11 @@ public actor DestinyEngine {
             let wantsRomance = romanceOK && !arcs.contains { $0.kind == .romance }
             let role = wantsRomance ? "a potential slow-burn romantic interest (adult)" : "a new friend or ally"
             let avoid = state.characters.map(\.name)
-            if let reply = try await askJSON(CharacterReply.self, .characterCreation,
-                                             Prompts.character(protagonist: person, day: day, role: role, avoidNames: avoid, setting: person.currentRegion),
-                                             maxTokens: 380, jobID: jobID),
+            if let reply = try await soft("new character", jobID: jobID, {
+                try await askJSON(CharacterReply.self, .characterCreation,
+                                  Prompts.character(protagonist: person, day: day, role: role, avoidNames: avoid, setting: person.currentRegion),
+                                  maxTokens: 380, jobID: jobID)
+            }),
                !reply.name.trimmingCharacters(in: .whitespaces).isEmpty, !avoid.contains(reply.name) {
                 var c = CharacterRecord(kind: .unwrittenFuture, name: reply.name)
                 c.approximateAge = reply.age.map { wantsRomance ? max(18, $0) : $0 }
@@ -651,7 +755,9 @@ public actor DestinyEngine {
     func ensureVolume(col: BookCollection, person: Person, number: Int, genre: Genre, jobID: UUID) async throws {
         guard !state.volumes.contains(where: { $0.collectionID == col.id && $0.number == number }) else { return }
         let range = col.volumeRange(number)
-        let reply = try await askJSON(VolumeReply.self, .publishing, Prompts.volume(person: person, number: number, range: range, genre: genre, synopsis: col.storySoFar), maxTokens: 120, jobID: jobID)
+        let reply = try await soft("volume title", jobID: jobID) {
+            try await askJSON(VolumeReply.self, .publishing, Prompts.volume(person: person, number: number, range: range, genre: genre, synopsis: col.storySoFar), maxTokens: 120, jobID: jobID)
+        }
         var v = Volume(collectionID: col.id, number: number, startDate: range.lowerBound, endDate: range.upperBound,
                        title: reply?.title.ifEmpty("Book \(number)") ?? "Book \(number)", subtitle: reply?.subtitle ?? "")
         v.dominantGenre = genre

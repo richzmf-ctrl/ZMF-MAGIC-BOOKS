@@ -36,7 +36,15 @@ public final class JSONFileStore: LibraryStore, @unchecked Sendable {
     public func load() throws -> LibraryState? {
         lock.lock(); defer { lock.unlock() }
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try Self.decoder.decode(LibraryState.self, from: Data(contentsOf: url))
+        do {
+            return try Self.decoder.decode(LibraryState.self, from: Data(contentsOf: url))
+        } catch {
+            // Never let an unreadable file be silently overwritten by an empty library: keep a copy beside it.
+            let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+            let backup = url.deletingLastPathComponent().appendingPathComponent("library-unreadable-\(stamp).json")
+            try? FileManager.default.copyItem(at: url, to: backup)
+            throw error
+        }
     }
 
     public func save(_ state: LibraryState) throws {

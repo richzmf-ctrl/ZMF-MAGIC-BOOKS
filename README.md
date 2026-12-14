@@ -51,6 +51,14 @@ docs/                    BUILD, SIGNING, MODELS, PRIVACY, ARCHITECTURE, ACCEPTAN
 See [docs/BUILD.md](docs/BUILD.md), [docs/MODELS.md](docs/MODELS.md), [docs/PRIVACY.md](docs/PRIVACY.md),
 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) and [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
+## The Living Storybook
+
+**Library › Open the Storybook** opens an enchanted book that writes each chapter before your eyes: the
+local model's prose appears in ink, word by word, with an illuminated drop cap and candlelight. In the
+default *Living storybook* style, each person's days are retold as an original fairy tale set in their own
+invented realm, with the person as its hero (for example "Avery the Brave"). Chapter one begins "Once upon a time".
+Switch to *Modern novel* in Settings › Story style. If the book isn't writing, see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
 ## Default story
 
 Stories begin **December 15, 2026** (configurable globally and per collection before its first chapter).
